@@ -33,6 +33,7 @@
   },
   "overrides": {
     "minimatch@>=7 <11.0.1": "^11.0.8",
-    "tar@7": "8.1.0"
+    "tar@7": "8.1.0",
+    "node-gyp@12": "https://codeload.github.com/nodejs/node-gyp/tar.gz/2fa51a3c4de3353195ff9f3bf37965365314110b"
   }
 }

@@ -43,6 +43,10 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npx --no-install playwright install chromium
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify node-gyp can download and extract headers with the locked tar
+        run: |
+          $headers = Join-Path $env:RUNNER_TEMP 'lens-node-gyp-headers'
+          node node_modules/node-gyp/bin/node-gyp.js install "--devdir=$headers"
       - name: Verify optics, projection, geometry and experiment data
         run: npm test
       - name: Verify dependency notices
