@@ -104,7 +104,7 @@ try{
     const before=(await current()).config;for(const key of['rays','focus','structure','labels']){const box=page.locator(`[data-view="${key}"]`),value=await box.isChecked();await box.setChecked(!value);await box.setChecked(value);}assert.deepEqual((await current()).config,before);
     await page.locator('#focus').click();assert.equal(await page.locator('.controls').isVisible(),false);await page.locator('#focus').click();assert.equal(await page.locator('.controls').isVisible(),true);
   });
-  await check('an unchanged tab cannot replace a newer autosave when it reloads', async () => {
+  await check('reloading an older tab preserves the newer autosave, including during timeline preview', async () => {
     const shared = await browser.newContext();
     try {
       const editor = await shared.newPage();
@@ -134,6 +134,17 @@ try{
       const [restored, stored] = await passive.evaluate(key => [window.lensLab.project(), JSON.parse(localStorage.getItem(key))], key);
       assert.equal(stored.config.screenDistanceMm, 330.625);
       assert.deepEqual(restored.config, stored.config);
+
+      await editDistance(editor, 345.875);
+      const latest = await editor.evaluate(key => localStorage.getItem(key), key);
+      await passive.locator('#timeline-panel summary').click();
+      await passive.locator('#timeline-scrub').press('End');
+      assert.equal(await passive.locator('#object-distance').inputValue(), '120');
+      await passive.reload({ waitUntil: 'commit' });
+      await ready(passive);
+      assert.equal(await passive.locator('#screen-distance').inputValue(), '345.875');
+      assert.equal(await passive.evaluate(key => localStorage.getItem(key), key), latest);
+      assert.equal(await passive.locator('#timeline-hud').isVisible(), false);
     } finally {
       await shared.close();
     }
@@ -285,6 +296,9 @@ try{
     for(const width of[1024,390]){await page.setViewportSize({width,height:768});for(const[id,value]of[['object-distance',330],['screen-distance',340],['aperture',9]]){await input(id,value);await paint();const preview=await page.locator('#control-preview').boundingBox(),inputBox=await page.locator(`#${id}`).boundingBox();assert.ok(preview.y>=0&&preview.y+preview.height<=768,`live preview outside ${width}px viewport for ${id}`);assert.ok(inputBox.y>=0&&inputBox.y+inputBox.height<=768);const bytes=await page.locator('#control-preview').evaluate(canvas=>Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data));assert.deepEqual(bytes,await canvasPixels());}await page.screenshot({path:path.join(output,`live-controls-${width}.png`)});await page.locator('#show-observation').click();await page.waitForFunction(()=>{const rect=document.querySelector('.observation').getBoundingClientRect();return rect.top>=-1&&rect.top<200;});}
   });
   await check('Blender nodes, screen pixels, HUD and graph cursors share the time experiment', async () => {
+    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => window.lensLab?.sceneDebug()?.apparatus.status === 'loaded');
     await page.setViewportSize({ width: 1440, height: 1000 });
     const baseline = await project();
     const timeline = page.locator('#timeline-panel');
@@ -322,13 +336,19 @@ try{
     await page.locator('#structure').setChecked(baseline.observation.view.structure);
     await timeline.locator('#timeline-reset').click();
     await timeline.locator('#timeline-rate').selectOption('4');
-    await play.click();
-    await page.waitForFunction(() => window.lensLab.timeline().time > .5);
-    await play.click();
+    // Advance playback independently of the Windows runner's rendering speed.
+    await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
+    await play.press('Enter');
+    await page.clock.fastForward(250);
+    const running = await state();
+    assert.equal(running.playing, true);
+    near(running.time, 1);
+    await play.press('Enter');
     const paused = await state();
     assert.equal(paused.playing, false);
-    await paint();
+    await page.clock.fastForward(1000);
     assert.deepEqual(await state(), paused);
+    await page.clock.resume();
     await assertAlignment();
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
