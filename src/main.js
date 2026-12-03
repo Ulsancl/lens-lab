@@ -15,6 +15,7 @@ const STORAGE_KEY = 'lens-lab-project-v1', desktop = window.lensDesktop;
 let config = normalizeConfig(DEFAULT_CONFIG), solution = solveOptics(config), view = normalizeView(DEFAULT_VIEW), comparison = null;
 let initialCamera = null, scene, guide = null, previous = null, busy = false, restoring = false, focused = false;
 let storageBlocked = false, recoveredRaw = null, saveTimer, toastTimer, pendingDrag = null, dragFrame = null;
+let autosaveSnapshot;
 let projection, projectionKey, target, comparedProjection, comparisonKey, projectionMode='current';
 const number = (value, digits=2) => (Math.abs(value) < .5*10**-digits ? 0 : value).toLocaleString('ko-KR',{minimumFractionDigits:digits,maximumFractionDigits:digits});
 const signed = (value, digits=2) => `${value >= .5*10**-digits ? '+' : ''}${number(value,digits)}`;
@@ -27,7 +28,19 @@ function dismissToast() { clearTimeout(toastTimer); $('#toast').hidden=true; }
 function toast(message) { const close=Object.assign(document.createElement('button'),{textContent:'닫기',type:'button'}); close.setAttribute('aria-label','알림 닫기'); close.addEventListener('click',dismissToast); $('#toast').replaceChildren(Object.assign(document.createElement('span'),{textContent:message}),close); $('#toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(dismissToast,5000); }
 function returnToScene() { dismissToast(); requestAnimationFrame(()=>$('#scene').scrollIntoView({block:'nearest',inline:'nearest'})); }
 function capture() { return createProject({config,comparison,view,camera:scene?.getCameraState()??initialCamera}); }
-function saveLocal() { clearTimeout(saveTimer); if(storageBlocked||restoring)return; try{localStorage.setItem(STORAGE_KEY,serializeProject(capture()));text('#save-status','이 기기에 자동 저장됨');}catch{text('#save-status','자동 저장을 완료하지 못했습니다 · 파일로 보관하세요');} }
+function saveLocal() {
+  clearTimeout(saveTimer);
+  if (storageBlocked || restoring) return;
+  try {
+    const snapshot = serializeProject(capture());
+    if (snapshot === autosaveSnapshot) return;
+    localStorage.setItem(STORAGE_KEY, snapshot);
+    autosaveSnapshot = snapshot;
+    text('#save-status', '이 기기에 자동 저장됨');
+  } catch {
+    text('#save-status', '자동 저장을 완료하지 못했습니다 · 파일로 보관하세요');
+  }
+}
 function scheduleSave(){if(!restoring&&!storageBlocked){clearTimeout(saveTimer);saveTimer=setTimeout(saveLocal,230);}}
 function protectOriginal(raw,future){recoveredRaw=raw;storageBlocked=true;try{archiveOriginal(localStorage, STORAGE_KEY, raw);}catch{}$('#storage-recovery').hidden=false;if(future)text('#storage-recovery strong','더 새로운 버전의 실험입니다. 기존 원문을 보존합니다.');text('#save-status','자동 저장 원문 보호 중 · 현재 실험은 파일로 보관하세요');}
 try{const raw=localStorage.getItem(STORAGE_KEY);if(raw!==null){try{const saved=parseProject(raw);({config,comparison}=saved);({view,camera:initialCamera}=saved.observation);solution=solveOptics(config);}catch(error){protectOriginal(raw,error.futureVersion);}}}catch{storageBlocked=true;text('#save-status','자동 저장을 사용할 수 없습니다 · 파일로 보관하세요');}
@@ -133,6 +146,8 @@ $('#focus-part-select').replaceChildren(...COMPONENTS.map(part=>Object.assign(do
 $$('[data-number]').forEach(input=>{if(input.type==='number')input.step='any';});
 try{scene=new LensScene($('#scene'),{onConfigChange:queueDrag,onSelect:id=>{view.selectedPart=id;syncControls();refresh();scheduleSave();},onCameraChange:scheduleSave});if(initialCamera)scene.setCameraState(initialCamera);}catch(error){$('#scene-error').hidden=false;text('#scene-error',`3D 화면을 시작하지 못했습니다. ${error.message}`);}
 syncControls();refresh();if(!initialCamera)scene?.resetCamera();
+// Compare with this tab's rendered starting state, including the resolved camera.
+autosaveSnapshot = serializeProject(capture());
 $('#settings-form').addEventListener('submit',event=>{event.preventDefault();if(busy||!event.currentTarget.reportValidity())return;const patch=Object.fromEntries($$('[data-number]').map(input=>[input.dataset.number,Number(input.value)]));flushDrag();changeConfig(patch);});
 $$('[data-number]').forEach(input=>input.addEventListener('change',()=>{if(input.reportValidity()){const patch={[input.dataset.number]:Number(input.value)};flushDrag();changeConfig(patch);}}));
 $$('input[data-number]').forEach(input=>input.addEventListener('keydown',event=>{

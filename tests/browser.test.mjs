@@ -103,6 +103,40 @@ try{
     const before=(await current()).config;for(const key of['rays','focus','structure','labels']){const box=page.locator(`[data-view="${key}"]`),value=await box.isChecked();await box.setChecked(!value);await box.setChecked(value);}assert.deepEqual((await current()).config,before);
     await page.locator('#focus').click();assert.equal(await page.locator('.controls').isVisible(),false);await page.locator('#focus').click();assert.equal(await page.locator('.controls').isVisible(),true);
   });
+  await check('an unchanged tab cannot replace a newer autosave when it reloads', async () => {
+    const shared = await browser.newContext();
+    try {
+      const editor = await shared.newPage();
+      const passive = await shared.newPage();
+      const key = 'lens-lab-project-v1';
+      const ready = tab => tab.waitForFunction(() => !!window.lensLab);
+      const autosavedDistance = (tab, distance) => tab.waitForFunction(({ key, distance }) =>
+        JSON.parse(localStorage.getItem(key))?.config.screenDistanceMm === distance, { key, distance });
+      const editDistance = async (tab, distance) => {
+        const field = tab.locator('#screen-distance');
+        await field.fill(String(distance));
+        await field.press('Tab');
+        await autosavedDistance(tab, distance);
+      };
+
+      await editor.goto(page.url(), { waitUntil: 'domcontentloaded' });
+      await ready(editor);
+      await editDistance(editor, 315.125);
+      await passive.goto(page.url(), { waitUntil: 'domcontentloaded' });
+      await ready(passive);
+      assert.equal(await passive.locator('#screen-distance').inputValue(), '315.125');
+      await editDistance(editor, 330.625);
+      assert.equal(await passive.locator('#screen-distance').inputValue(), '315.125');
+
+      await passive.reload({ waitUntil: 'commit' });
+      await ready(passive);
+      const [restored, stored] = await passive.evaluate(key => [window.lensLab.project(), JSON.parse(localStorage.getItem(key))], key);
+      assert.equal(stored.config.screenDistanceMm, 330.625);
+      assert.deepEqual(restored.config, stored.config);
+    } finally {
+      await shared.close();
+    }
+  });
   await check('download, validated import and reload preserve config, comparison and observation without a hidden clock',async()=>{
     await page.locator('#pin-comparison').click();const saved=await project(),pending=page.waitForEvent('download');await page.locator('#save-project').click();const download=await pending,file=path.join(output,'saved.lens.json');await download.saveAs(file);assert.deepEqual(JSON.parse(await fs.readFile(file,'utf8')),saved);
     await page.locator('#new-project').click();await page.locator('#project-file').setInputFiles(file);await page.waitForFunction(config=>JSON.stringify(window.lensLab.getState().config)===JSON.stringify(config),saved.config);assert.deepEqual((await project()).comparison,saved.comparison);assert.deepEqual((await project()).observation,saved.observation);
