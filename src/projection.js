@@ -32,11 +32,25 @@ function tone(linear) {
   return Math.round(255 * srgb);
 }
 
-function result(size, physicalMm, linear) {
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([0xff000000]).buffer)[3] === 255;
+const OPAQUE_BLACK = LITTLE_ENDIAN ? 0xff000000 : 0x000000ff;
+
+function result(size, physicalMm, linear, bounds) {
   const rgba = new Uint8ClampedArray(size * size * 4);
-  for (let index = 0; index < linear.length; index++) {
-    const level = linear[index] === 0 ? 0 : tone(linear[index]);
-    rgba[index * 4] = level; rgba[index * 4 + 1] = level; rgba[index * 4 + 2] = level; rgba[index * 4 + 3] = 255;
+  new Uint32Array(rgba.buffer).fill(OPAQUE_BLACK);
+  const startRow = bounds ? bounds.startRow : 0;
+  const endRow = bounds ? bounds.endRow : size;
+  const startCol = bounds ? bounds.startCol : 0;
+  const endCol = bounds ? bounds.endCol : size;
+  for (let row = startRow; row < endRow; row++) {
+    const rowOffset = row * size;
+    for (let col = startCol; col < endCol; col++) {
+      const value = linear[rowOffset + col];
+      if (value === 0) continue;
+      const level = tone(value);
+      const pixel = (rowOffset + col) * 4;
+      rgba[pixel] = level; rgba[pixel + 1] = level; rgba[pixel + 2] = level;
+    }
   }
   return { width: size, height: size, physicalWidthMm: physicalMm, physicalHeightMm: physicalMm, linear, rgba };
 }
@@ -119,10 +133,13 @@ function checkedSolution(solution) {
 
 export function makeProjection(solution, options = {}) {
   const size = rasterSize(options), optics = checkedSolution(solution);
+  const linear = new Float32Array(size * size);
+  if (optics.screen.irradianceScale <= 0) {
+    return result(size, SCREEN_MM, linear, { startRow: 0, endRow: 0, startCol: 0, endCol: 0 });
+  }
   const target = targetGeometry(optics.config), objectScale = optics.screen.objectScale;
   const pitch = SCREEN_MM / size, scale = objectScale * target.scale, radius = optics.screen.blurRadiusMm;
   const offset = objectScale * target.horizontalOffsetMm;
-  const linear = new Float32Array(size * size);
   const polygons = targetPolygons.map(vertices => polygonData(vertices.map(([x, y]) => [offset + scale * x, scale * y])));
   const radiusSquared = radius * radius, diskArea = Math.PI * radiusSquared;
   // Below this subpixel threshold, finite blur cannot be meaningfully resolved
@@ -151,5 +168,5 @@ export function makeProjection(solution, options = {}) {
     }
     linear[row * size + col] = optics.screen.irradianceScale * coverage;
   }
-  return result(size, SCREEN_MM, linear);
+  return result(size, SCREEN_MM, linear, { startRow, endRow, startCol, endCol });
 }
