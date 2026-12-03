@@ -1,16 +1,23 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { targetGeometry, traceRay } from './physics.js';
 import { COMPONENTS, DEFAULT_VIEW, GEOMETRY as G, carriagePositions, opticalPointToWorld, rasterPlane } from './geometry.js';
 import { MECHANICAL as M, rulerTickPixel, rulerWorldToUv, glassGeometry, seatGeometry, finishedRingGeometry, knurledRingGeometry, apertureControlAngle, screenBackingGeometry, rayDisplayClipPlanes } from './mechanical-geometry.js';
 import { finishTexture, coatedGlassMaterial, irisPetalGeometry, shapeIrisPetals } from './apparatus-visuals.js';
+import benchModel from './assets/lens-bench.glb?url';
 import './scene.css';
 
 const V = p => new THREE.Vector3(...p), clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const clean = n => Object.is(n, -0) ? 0 : n;
 const TAU = Math.PI * 2;
+const authoredParts = {
+  BenchBase: 'bench-base', OpticalRail: 'rail', TargetCarriage: 'target-carriage',
+  ScreenCarriage: 'screen-carriage', LensCarriage: 'lens-carriage', TargetHousing: 'target-housing',
+  ScreenFrame: 'screen-frame', LensBarrel: 'lens-ring', LensOptic: 'lens-glass', PowerLead: 'power-cable',
+};
 function imageGeometry(width, height, facing) {
   const values = rasterPlane(width, height, facing), geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(values.positions, 3));
@@ -28,7 +35,7 @@ export class LensScene {
   constructor(container, { onConfigChange = () => {}, onSelect = () => {}, onCameraChange = () => {} } = {}) {
     this.container = container; this.onConfigChange = onConfigChange; this.onSelect = onSelect; this.onCameraChange = onCameraChange;
     this.view = structuredClone(DEFAULT_VIEW); this.components = new Map(); this.geometries = new Set(); this.materials = new Set(); this.textures = new Set(); this.pointers = []; this.carriageRoofs = []; this.updating = true;
-    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color('#181f26');
+    this.scene = new THREE.Scene(); this.scene.background = new THREE.Color('#15242e');
     this.scene.fog = new THREE.Fog(this.scene.background, 1.8, 8);
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio || 1, 1.7)); this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -44,11 +51,11 @@ export class LensScene {
     this.controlsChanged = () => { if (!this.updating && !this.disposed) { this.render(); this.onCameraChange(this.getCameraState()); } };
     this.controls.addEventListener('change', this.controlsChanged);
     const room = new RoomEnvironment(), pmrem = new THREE.PMREMGenerator(this.renderer); this.environment = pmrem.fromScene(room, .04);
-    this.scene.environment = this.environment.texture; this.scene.environmentIntensity = .82; room.dispose(); pmrem.dispose();
-    this.scene.add(new THREE.HemisphereLight(0xe3ecff, 0x252022, 1.02));
-    const key = new THREE.DirectionalLight(0xffefde, 3.0); key.position.set(-.45, 1.7, .7); key.castShadow = true;
+    this.scene.environment = this.environment.texture; this.scene.environmentIntensity = .90; room.dispose(); pmrem.dispose();
+    this.scene.add(new THREE.HemisphereLight(0xd6edff, 0x323743, .86));
+    const key = new THREE.DirectionalLight(0xffedd9, 3.3); key.position.set(-.45, 1.7, .7); key.castShadow = true;
     key.shadow.mapSize.set(2048, 2048); Object.assign(key.shadow.camera, { left: -1.2, right: 1.2, top: .45, bottom: -.45, near: .05, far: 4 }); key.shadow.normalBias = .00045; this.scene.add(key);
-    const rim = new THREE.DirectionalLight(0xb6d5ef, 1.6); rim.position.set(.8, .8, -1); this.scene.add(rim);
+    const rim = new THREE.DirectionalLight(0xa4dfff, 2.0); rim.position.set(.8, .8, -1); this.scene.add(rim);
     this.root = new THREE.Group(); this.scene.add(this.root); this.makeMaterials(); this.buildBench(); this.buildCarriages(); this.buildLens(); this.buildOverlay();
     this.rays = new THREE.Group(); this.root.add(this.rays); this.focusMarker = new THREE.Group(); this.root.add(this.focusMarker);
     this.modelPlane = this.mesh(imageGeometry(.046, .058, -1), this.material({ color: '#80e7dd', transparent: true, opacity: .13, depthWrite: false, side: THREE.DoubleSide }), this.root, [0, G.axisY, 0]); this.modelPlane.userData.nonPickable = true;
@@ -62,6 +69,83 @@ export class LensScene {
     for (const [name, listener] of [['pointerdown', this.pointerDown], ['pointermove', this.pointerMove], ['pointerup', this.pointerUp], ['pointercancel', this.pointerCancel], ['lostpointercapture', this.pointerCancel]]) this.renderer.domElement.addEventListener(name, listener, true);
     this.resizeObserver = new ResizeObserver(() => this.resize()); this.resizeObserver.observe(container);
     this.targetRoot.position.x = -.3; this.screenRoot.position.x = .36; this.resize(); this.updating = false; this.resetCamera();
+    this.container.dataset.apparatus = 'loading';
+    this.loadApparatus();
+  }
+  async loadApparatus() {
+    try {
+      const { scene } = await new GLTFLoader().loadAsync(benchModel);
+      if (this.disposed) return;
+      const names = [...Object.keys(authoredParts), 'TargetStage', 'ScreenStage', 'IrisRotor'];
+      const nodes = Object.fromEntries(names.map(name => [name, scene.getObjectByName(name)]));
+      if (names.some(name => !nodes[name])) throw new Error('Incomplete Lens Bench model');
+
+      for (const [kind, name] of [['target', 'TargetStage'], ['screen', 'ScreenStage']]) {
+        const key = `${kind}Root`, previous = this[key], stage = nodes[name];
+        stage.position.copy(previous.position);
+        stage.add(...previous.children);
+        previous.removeFromParent();
+        this.root.add(stage);
+        this[key] = stage;
+      }
+      const keep = new Set([...this.pointers.flatMap(({ pointer, hairline }) => [pointer, hairline]),
+        ...this.seats.map(({ mesh }) => mesh)]);
+      this.barrelSection = new THREE.Plane(new THREE.Vector3(0, 0, -1), 0);
+      this.modelMeshes = 0;
+      for (const [name, id] of Object.entries(authoredParts)) {
+        const group = this.components.get(id).node;
+        for (const child of group.children) {
+          if (!keep.has(child) && !child.userData.nonPickable) {
+            child.visible = false;
+          }
+        }
+        group.add(nodes[name]);
+        this.registerApparatusPart(nodes[name], id);
+      }
+      this.assetGlass = nodes.LensOptic.children[0];
+      this.assetGlass.material = this.glassMesh.material;
+      this.assetGlass.castShadow = false;
+      this.assetGlass.renderOrder = 2;
+      this.barrel = nodes.LensBarrel;
+      this.modelRotor = nodes.IrisRotor;
+      this.components.get('iris').node.add(this.modelRotor);
+      this.registerApparatusPart(this.modelRotor, 'iris');
+      this.irisControl.visible = false;
+      this.container.dataset.apparatus = 'loaded';
+      this.syncApparatus();
+      this.highlight();
+      this.render();
+    } catch {
+      if (this.disposed) return;
+      this.container.dataset.apparatus = 'fallback';
+      const caption = this.container.nextElementSibling?.querySelector('#scene-axis');
+      if (caption) caption.textContent = '기본 3D 장치 · 모델 로드 실패';
+    }
+  }
+  registerApparatusPart(group, id) {
+    const materials = new Map();
+    group.traverse(object => {
+      if (!object.isMesh) return;
+      if (!materials.has(object.material)) materials.set(object.material, object.material.clone());
+      object.material = materials.get(object.material);
+      object.userData.partId = id;
+      object.userData.authoredApparatus = true;
+      object.castShadow = true;
+      object.receiveShadow = true;
+      this.geometries.add(object.geometry);
+      this.materials.add(object.material);
+      this.modelMeshes++;
+    });
+  }
+  syncApparatus() {
+    if (!this.modelRotor) return;
+    this.modelRotor.rotation.x = this.irisControl.rotation.x;
+    const planes = this.view.structure ? [this.barrelSection] : null;
+    this.barrel.traverse(mesh => {
+      if (mesh.isMesh) {
+        mesh.material.clippingPlanes = planes;
+      }
+    });
   }
   material(values) { const material = new THREE.MeshStandardMaterial({ roughness: .4, metalness: .6, fog: false, ...values }); this.materials.add(material); return material; }
   makeMaterials() {
@@ -298,6 +382,7 @@ export class LensScene {
       this.apertureRadius = radius;
     }
     this.irisControl.rotation.x = adjustment;
+    this.syncApparatus();
     this.pupilGlyph.scale.setScalar(radius); this.pupilGlyph.visible = this.view.structure;
     this.setRaster(this.screenMesh, projection, 'screenRaster'); this.setRaster(this.targetMesh, target, 'targetRaster');
     if (!previous || [...Object.keys(previous), ...Object.keys(solution.config)].some(key => solution.config[key] !== previous[key])) this.updateRays(solution);
@@ -322,7 +407,14 @@ export class LensScene {
     const rect = this.renderer.domElement.getBoundingClientRect(); this.pointer.set((event.clientX - rect.left) / rect.width * 2 - 1, -(event.clientY - rect.top) / rect.height * 2 + 1);
     this.raycaster.setFromCamera(this.pointer, this.camera); return this.raycaster;
   }
-  pick(event) { return this.pointerRay(event).intersectObject(this.root, true).find(hit => hit.object.isMesh && hit.object.userData.partId && !hit.object.userData.nonPickable); }
+  pick(event) {
+    return this.pointerRay(event).intersectObject(this.root, true).find(({ object, point }) => {
+      if (!object.isMesh || !object.userData.partId || object.userData.nonPickable ||
+          object.material.clippingPlanes?.some(plane => plane.distanceToPoint(point) < 0)) return false;
+      for (let node = object; node; node = node.parent) if (!node.visible) return false;
+      return true;
+    });
+  }
   beginPointer(event) {
     if (event.button !== 0 || this.drag || !this.solution) return;
     const hit = this.pick(event); this.down = { x: event.clientX, y: event.clientY, id: hit?.object.userData.partId };
@@ -385,9 +477,16 @@ export class LensScene {
       label.halo.setAttribute('d', d); label.path.setAttribute('d', d); label.dot.setAttribute('cx', p.x); label.dot.setAttribute('cy', p.y); label.line.style.display = '';
     }
   }
-  visiblePoints(node) {
-    const result = []; this.root.updateMatrixWorld(true); node.traverseVisible(object => { if (!object.isMesh || object.userData.nonPickable) return; object.geometry.computeBoundingBox(); const b = object.geometry.boundingBox;
-      for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) result.push(new THREE.Vector3(x, y, z).applyMatrix4(object.matrixWorld)); }); return result;
+  visiblePoints(node, useDatums = false) {
+    const result = []; this.root.updateMatrixWorld(true);
+    const visit = object => {
+      if (!object.isMesh || object.userData.nonPickable || (useDatums && object.userData.authoredApparatus)) return;
+      object.geometry.computeBoundingBox(); const b = object.geometry.boundingBox;
+      for (const x of [b.min.x, b.max.x]) for (const y of [b.min.y, b.max.y]) for (const z of [b.min.z, b.max.z]) result.push(new THREE.Vector3(x, y, z).applyMatrix4(object.matrixWorld));
+    };
+    if (useDatums) node.traverse(visit);
+    else node.traverseVisible(visit);
+    return result;
   }
   fit(points, direction) {
     if (!points.length) return false; const bounds = new THREE.Box3().setFromPoints(points), target = bounds.getCenter(new THREE.Vector3()), dir = V(direction).normalize();
@@ -406,9 +505,10 @@ export class LensScene {
   resetCamera(preset = 'iso') {
     if (preset === 'screen') return this.focusPart('screen-surface'); this.focusContext = null;
     const nodes = ['target-housing', 'target-carriage', 'lens-ring', 'lens-carriage', 'screen-frame', 'screen-carriage'];
-    const points = nodes.flatMap(id => this.visiblePoints(this.components.get(id).node));
+    // Camera presets use the design extents while the authored finish loads.
+    const points = nodes.flatMap(id => this.visiblePoints(this.components.get(id).node, true));
     if (this.view.focus && this.solution?.image.kind === 'virtual') points.push(...this.focusMarkerPoints.map(V));
-    return this.fit(points, preset === 'side' ? [0, .08, 1] : [-.22, .44, 1]);
+    return this.fit(points, preset === 'side' ? [0, .08, 1] : [-.26, .52, 1]);
   }
   focusPart(id) {
     if (!this.components.has(id)) return false; let ids = [id], direction = [-.3, .4, 1];
@@ -444,7 +544,9 @@ export class LensScene {
     const irisRadii = Array.from({ length: irisPosition.count }, (_, i) => Math.hypot(irisPosition.getY(i), irisPosition.getZ(i)));
     const rulerBounds = this.rulerPlate.geometry.boundingBox ?? (this.rulerPlate.geometry.computeBoundingBox(), this.rulerPlate.geometry.boundingBox);
     const rail = bounds(this.railMain), support = bounds(this.railSupport), base = bounds(this.baseTop), backing = bounds(this.screenBacking), guideTop = Math.max(...this.railGuides.map(mesh => bounds(mesh).max.y));
-    return { ready: !!this.solution, componentCount: this.components.size, objectX: this.targetRoot.position.x, screenX: this.screenRoot.position.x,
+    return { ready: !!this.solution && this.container.dataset.apparatus !== 'loading', componentCount: this.components.size, objectX: this.targetRoot.position.x, screenX: this.screenRoot.position.x,
+      apparatus: { status: this.container.dataset.apparatus, meshes: this.modelMeshes ?? 0, targetNode: this.targetRoot.name, screenNode: this.screenRoot.name,
+        rotorAngle: this.modelRotor?.rotation.x, section: !!this.barrel && this.view.structure },
       ruler: { ticks: this.rulerTicks.map(t => ({ ...t, worldXM: this.rulerPlate.localToWorld(new THREE.Vector3(rulerBounds.min.x + (rulerBounds.max.x - rulerBounds.min.x) * t.pixelX / M.rulerPixels, 0, 0)).x })),
         pointers: this.pointers.map(p => { const world = p.hairline.getWorldPosition(new THREE.Vector3()); return { id: p.id, worldXM: world.x, uv: rulerWorldToUv(world.x) }; }) },
       opticalAssembly: { physicalIris: { planeXM: this.irisMesh.getWorldPosition(new THREE.Vector3()).x, throatXRangeM: [irisBounds.min.x, irisBounds.max.x], radiusM: Math.min(...irisRadii) },

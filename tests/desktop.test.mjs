@@ -59,6 +59,7 @@ async function launch() {
   page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
   page.on('request', request => { if (/^https?:/.test(request.url())) remoteRequests.push(request.url()); });
   await page.waitForFunction(() => window.lensLab?.project && document.querySelector('#scene canvas'));
+  await page.waitForFunction(() => window.lensLab.sceneDebug()?.apparatus.status === 'loaded');
   assert.equal(await app.evaluate(({ app }) => app.getPath('userData')), profile);
   await app.evaluate(({ BrowserWindow }) => { const window = BrowserWindow.getAllWindows()[0]; window.setTitle('Lens Lab · 자동 검사'); window.focus(); });
 }
@@ -138,6 +139,17 @@ try {
         unmaskedRenderer: extension ? gl.getParameter(extension.UNMASKED_RENDERER_WEBGL) : null,
         unmaskedVendor: extension ? gl.getParameter(extension.UNMASKED_VENDOR_WEBGL) : null };
     });
+  });
+  await check('offline desktop GLB and timeline update the same optical state', async () => {
+    const prior = await project();
+    await page.locator('#timeline-panel summary').click();
+    await page.locator('#timeline-panel').getByRole('button', { name: /허상 경계/ }).click();
+    assert.equal(await page.locator('#timeline-hud').isVisible(), true);
+    assert.equal(await page.evaluate(() => window.lensLab.sceneDebug().objectX), -.150);
+    assert.equal((await project()).config.apertureDiameterMm, 6);
+    await page.locator('#timeline-leave').click();
+    sameProject(await project(), prior);
+    await page.locator('#timeline-panel summary').click();
   });
   await check('native import restores nondefault optics, comparison, observation flags and manual camera', async () => {
     saved = createProject({ config: { focalLengthMm: 225, objectDistanceMm: 450, screenDistanceMm: 425, apertureDiameterMm: 9.5 },
@@ -229,7 +241,7 @@ try {
   await check('native save replaces only a complete file; BOM import retains every state field and original bytes', async () => {
     await fs.writeFile(projectPath, 'previous destination remains until complete replacement');
     await page.evaluate(() => { document.querySelector('#toast').hidden = true; document.querySelector('#toast').textContent = ''; });
-    await saveDialog(projectPath); await page.locator('#save-project').click();
+    await saveDialog(projectPath); await page.locator('#save-project').click({ noWaitAfter: true });
     // Wait for the resolved native IPC result before opening its destination.
     // Repeated reads while Windows replaces that file can disturb the operation
     // being tested, and would hide a rejected save behind a generic timeout.
