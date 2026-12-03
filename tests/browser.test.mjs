@@ -7,6 +7,7 @@ import { createServer } from 'vite';
 import { DEFAULT_CONFIG, solveOptics, traceRay } from '../src/physics.js';
 import { makeProjection, makeTarget } from '../src/projection.js';
 import { createProject, serializeProject } from '../src/project.js';
+import { timelineSample } from '../src/timeline-model.js';
 
 const root=path.resolve(import.meta.dirname,'..'),output=artifactDirectory(root, path.join(root,'output/browser-integration'));
 await fs.mkdir(output,{recursive:true});
@@ -282,6 +283,60 @@ try{
   });
   await check('smaller windows retain a live fixed-exposure projection beside the active distance and aperture controls',async()=>{
     for(const width of[1024,390]){await page.setViewportSize({width,height:768});for(const[id,value]of[['object-distance',330],['screen-distance',340],['aperture',9]]){await input(id,value);await paint();const preview=await page.locator('#control-preview').boundingBox(),inputBox=await page.locator(`#${id}`).boundingBox();assert.ok(preview.y>=0&&preview.y+preview.height<=768,`live preview outside ${width}px viewport for ${id}`);assert.ok(inputBox.y>=0&&inputBox.y+inputBox.height<=768);const bytes=await page.locator('#control-preview').evaluate(canvas=>Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data));assert.deepEqual(bytes,await canvasPixels());}await page.screenshot({path:path.join(output,`live-controls-${width}.png`)});await page.locator('#show-observation').click();await page.waitForFunction(()=>{const rect=document.querySelector('.observation').getBoundingClientRect();return rect.top>=-1&&rect.top<200;});}
+  });
+  await check('Blender nodes, screen pixels, HUD and graph cursors share the time experiment', async () => {
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    const baseline = await project();
+    const timeline = page.locator('#timeline-panel');
+    await timeline.locator('summary').click();
+    const scrub = timeline.locator('#timeline-scrub');
+    const play = timeline.locator('#timeline-play');
+    const state = () => page.evaluate(() => window.lensLab.timeline());
+    const assertAlignment = async () => {
+      const { time } = await state(), expected = timelineSample(time), drawn = await debug();
+      assert.deepEqual((await current()).solution, expected.solution);
+      assert.equal(drawn.apparatus.status, 'loaded');
+      assert.ok(drawn.apparatus.meshes > 20);
+      assert.equal(drawn.apparatus.targetNode, 'TargetStage');
+      assert.equal(drawn.apparatus.screenNode, 'ScreenStage');
+      near(drawn.objectX, -expected.config.objectDistanceMm / 1000);
+      near(drawn.screenX, expected.config.screenDistanceMm / 1000);
+      near(drawn.apertureRadiusM, expected.config.apertureDiameterMm / 2000);
+      near(drawn.apparatus.rotorAngle, drawn.opticalAssembly.adjustmentAngleRad);
+      await sceneParity();
+      assert.match(await page.locator('#timeline-hud').innerText(), /초/);
+      assert.equal(Number(await timeline.locator('#timeline-state').getAttribute('data-time')), time);
+      for (const cursor of await timeline.locator('.timeline-cursor').evaluateAll(nodes => nodes.map(node => Number(node.getAttribute('x1'))))) near(cursor, 44 + time / 14 * 548);
+    };
+    await timeline.getByRole('button', { name: /스크린 초점/ }).click();
+    await assertAlignment();
+    assert.equal((await current()).solution.screen.blurRadiusMm, 0);
+    await timeline.getByRole('button', { name: /허상 경계/ }).click();
+    await assertAlignment();
+    assert.equal((await current()).solution.image.kind, 'infinity');
+    await scrub.press('End');
+    await assertAlignment();
+    assert.equal((await current()).solution.image.kind, 'virtual');
+    await page.locator('#structure').check();
+    assert.equal((await debug()).apparatus.section, true);
+    await page.locator('#structure').setChecked(baseline.observation.view.structure);
+    await timeline.locator('#timeline-reset').click();
+    await timeline.locator('#timeline-rate').selectOption('4');
+    await play.click();
+    await page.waitForFunction(() => window.lensLab.timeline().time > .5);
+    await play.click();
+    const paused = await state();
+    assert.equal(paused.playing, false);
+    await paint();
+    assert.deepEqual(await state(), paused);
+    await assertAlignment();
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    await scrub.press('Home');
+    await assertAlignment();
+    await timeline.locator('#timeline-leave').click();
+    assert.deepEqual((await current()).config, baseline.config);
+    assert.equal(await page.locator('#timeline-hud').isVisible(), false);
   });
   assert.deepEqual(errors,[]);assert.deepEqual(externalRequests,[]);
 }catch(error){failure=error;console.error(error.stack);await page.screenshot({path:path.join(output,'failure.png'),fullPage:true}).catch(()=>{});await fs.writeFile(path.join(output,'failure.json'),JSON.stringify({message:error.message,stack:error.stack,checks,errors,externalRequests},null,2));}

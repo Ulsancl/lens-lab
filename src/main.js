@@ -9,13 +9,14 @@ import { makeTarget, makeProjection } from './projection.js';
 import { createProject, parseProject, serializeProject, normalizeView, DEFAULT_VIEW, MAX_PROJECT_BYTES } from './project.js';
 import { COMPONENTS } from './geometry.js';
 import { LensScene } from './scene.js';
+import { mountTimeline } from './timeline.js';
 
 const $ = selector => document.querySelector(selector), $$ = selector => [...document.querySelectorAll(selector)];
 const STORAGE_KEY = 'lens-lab-project-v1', desktop = window.lensDesktop;
 let config = normalizeConfig(DEFAULT_CONFIG), solution = solveOptics(config), view = normalizeView(DEFAULT_VIEW), comparison = null;
 let initialCamera = null, scene, guide = null, previous = null, busy = false, restoring = false, focused = false;
 let storageBlocked = false, recoveredRaw = null, saveTimer, toastTimer, pendingDrag = null, dragFrame = null;
-let autosaveSnapshot;
+let autosaveSnapshot, timeline, beforeTimeline;
 let projection, projectionKey, target, comparedProjection, comparisonKey, projectionMode='current';
 const number = (value, digits=2) => (Math.abs(value) < .5*10**-digits ? 0 : value).toLocaleString('ko-KR',{minimumFractionDigits:digits,maximumFractionDigits:digits});
 const signed = (value, digits=2) => `${value >= .5*10**-digits ? '+' : ''}${number(value,digits)}`;
@@ -27,12 +28,12 @@ const kindName = value => ({real:'실상',virtual:'허상',infinity:'무한대'}
 function dismissToast() { clearTimeout(toastTimer); $('#toast').hidden=true; }
 function toast(message) { const close=Object.assign(document.createElement('button'),{textContent:'닫기',type:'button'}); close.setAttribute('aria-label','알림 닫기'); close.addEventListener('click',dismissToast); $('#toast').replaceChildren(Object.assign(document.createElement('span'),{textContent:message}),close); $('#toast').hidden=false; clearTimeout(toastTimer); toastTimer=setTimeout(dismissToast,5000); }
 function returnToScene() { dismissToast(); requestAnimationFrame(()=>$('#scene').scrollIntoView({block:'nearest',inline:'nearest'})); }
-function capture() { return createProject({config,comparison,view,camera:scene?.getCameraState()??initialCamera}); }
+function capture(settings = config) { return createProject({config:settings,comparison,view,camera:scene?.getCameraState()??initialCamera}); }
 function saveLocal() {
   clearTimeout(saveTimer);
   if (storageBlocked || restoring) return;
   try {
-    const snapshot = serializeProject(capture());
+    const snapshot = serializeProject(capture(beforeTimeline?.config ?? config));
     if (snapshot === autosaveSnapshot) return;
     localStorage.setItem(STORAGE_KEY, snapshot);
     autosaveSnapshot = snapshot;
@@ -45,10 +46,21 @@ function scheduleSave(){if(!restoring&&!storageBlocked){clearTimeout(saveTimer);
 function protectOriginal(raw,future){recoveredRaw=raw;storageBlocked=true;try{archiveOriginal(localStorage, STORAGE_KEY, raw);}catch{}$('#storage-recovery').hidden=false;if(future)text('#storage-recovery strong','더 새로운 버전의 실험입니다. 기존 원문을 보존합니다.');text('#save-status','자동 저장 원문 보호 중 · 현재 실험은 파일로 보관하세요');}
 try{const raw=localStorage.getItem(STORAGE_KEY);if(raw!==null){try{const saved=parseProject(raw);({config,comparison}=saved);({view,camera:initialCamera}=saved.observation);solution=solveOptics(config);}catch(error){protectOriginal(raw,error.futureVersion);}}}catch{storageBlocked=true;text('#save-status','자동 저장을 사용할 수 없습니다 · 파일로 보관하세요');}
 
-function setBusy(value){busy=value;$('#save-project').disabled=value;$('#open-project').disabled=value;if(desktop?.setBusy)Promise.resolve(desktop.setBusy(value)).catch(()=>{});}
+function setBusy(value){busy=value;if(value)timeline?.pause();$('#save-project').disabled=value;$('#open-project').disabled=value;if(desktop?.setBusy)Promise.resolve(desktop.setBusy(value)).catch(()=>{});}
 function syncControls(){for(const input of $$('[data-number]'))input.value=conditionValue(config,input.dataset.number);for(const input of $$('[data-range]')){const value=config[input.dataset.range];input.step='any';input.value=value;input.setAttribute('aria-valuetext',`${number(value,9)} mm`);}for(const input of $$('[data-view]'))input.checked=view[input.dataset.view];$('#part-select').value=view.selectedPart;$('#focus-part-select').value=view.selectedPart;$$('[data-lesson]').forEach(button=>button.setAttribute('aria-pressed',String(button.dataset.lesson===guide?.id)));}
-function remember(){flushDrag();previous={project:capture(),guide:structuredClone(guide)};$('#undo-new').hidden=false;}
-function readProject(project,restoredGuide=null){const saved=parseProject(serializeProject(project));cancelDrag();restoring=true;try{({config,comparison}=saved);({view,camera:initialCamera}=saved.observation);solution=solveOptics(config);guide=restoredGuide;syncControls();refresh();if(initialCamera)scene?.setCameraState(initialCamera);else scene?.resetCamera();}finally{restoring=false;}saveLocal();}
+function exitTimeline(restore = false) {
+  if (!beforeTimeline) return;
+  if (restore) {
+    ({ config, guide } = beforeTimeline);
+    solution = solveOptics(config);
+    syncControls();
+    refresh();
+  }
+  beforeTimeline = null;
+  timeline.deactivate();
+}
+function remember(){flushDrag();exitTimeline(true);previous={project:capture(),guide:structuredClone(guide)};$('#undo-new').hidden=false;}
+function readProject(project,restoredGuide=null){const saved=parseProject(serializeProject(project));cancelDrag();exitTimeline();restoring=true;try{({config,comparison}=saved);({view,camera:initialCamera}=saved.observation);solution=solveOptics(config);guide=restoredGuide;syncControls();refresh();if(initialCamera)scene?.setCameraState(initialCamera);else scene?.resetCamera();}finally{restoring=false;}saveLocal();}
 function newExperiment(){if(busy)return;remember();initialCamera=null;config=normalizeConfig(DEFAULT_CONFIG);solution=solveOptics(config);comparison=null;guide=null;view=normalizeView(DEFAULT_VIEW);syncControls();refresh();scene?.resetCamera();saveLocal();toast('새 광학 실험입니다. 직전 실험은 되돌릴 수 있습니다.');}
 function fixedLessonValues() {
   if (!guide || guide.status !== 'active') return {};
@@ -58,8 +70,8 @@ function fixedLessonValues() {
   return guide.stage === 0 ? { ...fixed, objectDistanceMm: 300, screenDistanceMm: 320 }
     : { ...fixed, objectDistanceMm: 300, apertureDiameterMm: 6 };
 }
-function changeConfig(patch,{guided=false}={}){if(busy)return;const next=normalizeConfig({...config,...patch});if(same(config,next))return;if(!guided&&Object.entries(fixedLessonValues()).some(([key,value])=>!near(conditionValue(next,key),value))){guide.status='interrupted';guide.notice='안내의 고정 조건을 바꿨습니다. 지금 조건에서 자유롭게 관찰하거나 안내를 다시 시작하세요.';}config=next;solution=solveOptics(config);syncControls();refresh();scheduleSave();}
-function queueDrag(patch){if(busy)return;pendingDrag={...(pendingDrag??{}),...patch};if(dragFrame===null)dragFrame=requestAnimationFrame(()=>{dragFrame=null;const next=pendingDrag;pendingDrag=null;if(next)changeConfig(next);});}
+function changeConfig(patch,{guided=false}={}){if(busy)return;const next=normalizeConfig({...config,...patch});if(same(config,next))return;exitTimeline();if(!guided&&Object.entries(fixedLessonValues()).some(([key,value])=>!near(conditionValue(next,key),value))){guide.status='interrupted';guide.notice='안내의 고정 조건을 바꿨습니다. 지금 조건에서 자유롭게 관찰하거나 안내를 다시 시작하세요.';}config=next;solution=solveOptics(config);syncControls();refresh();scheduleSave();}
+function queueDrag(patch){if(busy)return;timeline?.pause();pendingDrag={...(pendingDrag??{}),...patch};if(dragFrame===null)dragFrame=requestAnimationFrame(()=>{dragFrame=null;const next=pendingDrag;pendingDrag=null;if(next)changeConfig(next);});}
 function cancelDrag(){if(dragFrame!==null)cancelAnimationFrame(dragFrame);dragFrame=null;pendingDrag=null;}
 function flushDrag(){if(pendingDrag){const next=pendingDrag;cancelDrag();changeConfig(next);}}
 
@@ -109,7 +121,7 @@ function refresh(renderScene=true){
   const distance=solution.image.distanceMm;text('#image-distance',distance===null?'∞':`${Math.abs(distance)>=100000?distance.toExponential(2):number(distance,1)} mm`);text('#image-location',distance===null?'유한한 거리의 초점 없음':solution.image.kind==='virtual'?'물체 쪽 · 스크린에 맺히지 않음':solution.image.onBench?'스크린 쪽 · 레일 안':'스크린 쪽 · 레일 범위 밖');
   text('#magnification',solution.image.magnification===null?'정의되지 않음':`${Math.abs(solution.image.magnification)>10000?solution.image.magnification.toExponential(2):number(solution.image.magnification,2)} 배`);text('#blur-radius',`${number(solution.screen.blurRadiusMm,3)} mm`);text('#collected-light',`${number(solution.light.collectedRelative,3)} ×`);
   text('#screen-explanation',solution.image.kind==='virtual'?'허상은 실제 스크린의 선명한 투영이 아닙니다. 여기에는 현재 광선이 스크린에 만든 퍼진 빛을 표시합니다.':solution.image.kind==='infinity'?'물체가 초점에 있습니다. 스크린을 유한한 거리로 옮겨도 한 점으로 모이지 않습니다.':lensDetail(config,solution).focusTolerance.containsScreen?'기하학적 초점 근처입니다. 원래 물체와 문양의 방향·크기를 비교하세요.':'스크린이 예상 상의 위치에서 벗어나 빛이 퍼집니다. 스크린을 이동해 문양의 변화를 관찰하세요.');
-  text('#scene-status',view.structure?'렌즈 중심의 모델 평면 · 구조 표현의 유리 두께는 계산에서 제외':'물체·스크린 캐리지를 끌어 이동 · 나머지 공간을 끌어 시점 회전');
+  text('#scene-status',view.structure?'렌즈 배럴 단면 · 청록 평면에서 얇은 렌즈 계산':'물체·스크린 캐리지를 끌어 이동 · 나머지 공간을 끌어 시점 회전');
   const part=COMPONENTS.find(item=>item.id===view.selectedPart);if(part){text('#part-name',part.name);text('#part-material',part.material);text('#part-description',part.description);}
   renderLensDetails(config,solution,view,lensDetail(config,solution));
   text('#control-readout',`점 흐림 ${number(solution.screen.blurRadiusMm,3)} mm\n면적당 광량 ${number(solution.light.collectedRelative,3)} ×`);
@@ -148,7 +160,22 @@ try{scene=new LensScene($('#scene'),{onConfigChange:queueDrag,onSelect:id=>{view
 syncControls();refresh();if(!initialCamera)scene?.resetCamera();
 // Compare with this tab's rendered starting state, including the resolved camera.
 autosaveSnapshot = serializeProject(capture());
+timeline = mountTimeline($('#timeline-panel'), {
+  onSample(sample) {
+    if (busy) return false;
+    flushDrag();
+    beforeTimeline ??= { config, guide };
+    config = sample.config;
+    solution = sample.solution;
+    guide = null;
+    syncControls();
+    refresh();
+    return true;
+  },
+  onLeave: () => exitTimeline(true),
+});
 $('#settings-form').addEventListener('submit',event=>{event.preventDefault();if(busy||!event.currentTarget.reportValidity())return;const patch=Object.fromEntries($$('[data-number]').map(input=>[input.dataset.number,Number(input.value)]));flushDrag();changeConfig(patch);});
+for (const input of $$('input[data-number]')) input.addEventListener('focus', () => timeline.pause());
 $$('[data-number]').forEach(input=>input.addEventListener('change',()=>{if(input.reportValidity()){const patch={[input.dataset.number]:Number(input.value)};flushDrag();changeConfig(patch);}}));
 $$('input[data-number]').forEach(input=>input.addEventListener('keydown',event=>{
   const directions={ArrowDown:-1,ArrowUp:1,PageDown:-10,PageUp:10};
@@ -177,7 +204,7 @@ desktop?.onCommand(command=>{if(busy)return;if(command==='new-project')newExperi
 window.addEventListener('beforeunload',()=>{flushDrag();saveLocal();});document.addEventListener('visibilitychange',()=>{if(document.hidden){flushDrag();saveLocal();}});
 $('#app-version').textContent=import.meta.env.LENS_VERSION;
 if (import.meta.env.DEV || import.meta.env.MODE === 'test') {
-  window.lensLab={getState:()=>structuredClone({config,solution,view,comparison,detail:lensDetail(config,solution),focused}),project:()=>structuredClone(capture()),loadProject:raw=>{const saved=parseProject(raw);readProject(saved);return structuredClone(capture());},sceneDebug:()=>scene?.getDebug()??null,guide:()=>structuredClone(guide),components:()=>COMPONENTS.map(part=>({...part}))};
+  window.lensLab={getState:()=>structuredClone({config,solution,view,comparison,detail:lensDetail(config,solution),focused}),project:()=>structuredClone(capture()),loadProject:raw=>{const saved=parseProject(raw);readProject(saved);return structuredClone(capture());},sceneDebug:()=>scene?.getDebug()??null,guide:()=>structuredClone(guide),components:()=>COMPONENTS.map(part=>({...part})),timeline:()=>timeline.getState()};
   window.render_game_to_text=()=>JSON.stringify({...window.lensLab.getState(),coordinates:'Optical lengths in mm, 3D in m; lens x=0, optical axis +X, target -X, screen +X, vertical +Y.'});
   window.advanceTime=()=>{flushDrag();scene?.render();return window.render_game_to_text();};
 }
