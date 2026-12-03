@@ -35,7 +35,7 @@ function tone(linear) {
 function result(size, physicalMm, linear) {
   const rgba = new Uint8ClampedArray(size * size * 4);
   for (let index = 0; index < linear.length; index++) {
-    const level = tone(linear[index]);
+    const level = linear[index] === 0 ? 0 : tone(linear[index]);
     rgba[index * 4] = level; rgba[index * 4 + 1] = level; rgba[index * 4 + 2] = level; rgba[index * 4 + 3] = 255;
   }
   return { width: size, height: size, physicalWidthMm: physicalMm, physicalHeightMm: physicalMm, linear, rgba };
@@ -128,7 +128,17 @@ export function makeProjection(solution, options = {}) {
   // Below this subpixel threshold, finite blur cannot be meaningfully resolved
   // by the pixel quadrature; avoid division by a numerically vanishing disk.
   const sharp = radius < pitch * 1e-5;
-  for (let row = 0; row < size; row++) for (let col = 0; col < size; col++) {
+  // Outside the expanded mask bounds every subpixel has zero coverage.
+  // The extra pixel conservatively covers roundoff at a boundary.
+  const minX = Math.min(...polygons.map(polygon => polygon.minX)) - radius;
+  const maxX = Math.max(...polygons.map(polygon => polygon.maxX)) + radius;
+  const minY = Math.min(...polygons.map(polygon => polygon.minY)) - radius;
+  const maxY = Math.max(...polygons.map(polygon => polygon.maxY)) + radius;
+  const startCol = Math.max(0, Math.floor((minX + SCREEN_MM / 2) / pitch) - 1);
+  const endCol = Math.min(size, Math.ceil((maxX + SCREEN_MM / 2) / pitch) + 1);
+  const startRow = Math.max(0, Math.floor((SCREEN_MM / 2 - maxY) / pitch) - 1);
+  const endRow = Math.min(size, Math.ceil((SCREEN_MM / 2 - minY) / pitch) + 1);
+  for (let row = startRow; row < endRow; row++) for (let col = startCol; col < endCol; col++) {
     let coverage = 0;
     for (const dy of [.25, .75]) for (const dx of [.25, .75]) {
       const x = (col + dx) * pitch - SCREEN_MM / 2, y = SCREEN_MM / 2 - (row + dy) * pitch;
