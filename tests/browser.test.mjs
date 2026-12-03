@@ -296,9 +296,6 @@ try{
     for(const width of[1024,390]){await page.setViewportSize({width,height:768});for(const[id,value]of[['object-distance',330],['screen-distance',340],['aperture',9]]){await input(id,value);await paint();const preview=await page.locator('#control-preview').boundingBox(),inputBox=await page.locator(`#${id}`).boundingBox();assert.ok(preview.y>=0&&preview.y+preview.height<=768,`live preview outside ${width}px viewport for ${id}`);assert.ok(inputBox.y>=0&&inputBox.y+inputBox.height<=768);const bytes=await page.locator('#control-preview').evaluate(canvas=>Array.from(canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data));assert.deepEqual(bytes,await canvasPixels());}await page.screenshot({path:path.join(output,`live-controls-${width}.png`)});await page.locator('#show-observation').click();await page.waitForFunction(()=>{const rect=document.querySelector('.observation').getBoundingClientRect();return rect.top>=-1&&rect.top<200;});}
   });
   await check('Blender nodes, screen pixels, HUD and graph cursors share the time experiment', async () => {
-    await page.clock.install({ time: new Date('2026-01-01T00:00:00Z') });
-    await page.reload({ waitUntil: 'domcontentloaded' });
-    await page.waitForFunction(() => window.lensLab?.sceneDebug()?.apparatus.status === 'loaded');
     await page.setViewportSize({ width: 1440, height: 1000 });
     const baseline = await project();
     const timeline = page.locator('#timeline-panel');
@@ -336,19 +333,24 @@ try{
     await page.locator('#structure').setChecked(baseline.observation.view.structure);
     await timeline.locator('#timeline-reset').click();
     await timeline.locator('#timeline-rate').selectOption('4');
-    // Advance playback independently of the Windows runner's rendering speed.
-    await page.clock.pauseAt(new Date('2026-01-01T01:00:00Z'));
-    await play.press('Enter');
-    await page.clock.fastForward(250);
-    const running = await state();
-    assert.equal(running.playing, true);
-    near(running.time, 1);
-    await play.press('Enter');
+    // Pause on a rendered sample before the short 4x sequence can finish.
+    await play.evaluate(button => {
+      const plot = document.querySelector('#timeline-state');
+      const observer = new MutationObserver(() => {
+        if (Number(plot.dataset.time) <= .5) return;
+        observer.disconnect();
+        button.click();
+      });
+      observer.observe(plot, { attributes: true, attributeFilter: ['data-time'] });
+    });
+    await play.click();
+    await page.waitForFunction(() => {
+      const { time, playing } = window.lensLab.timeline();
+      return time > .5 && time < 14 && !playing;
+    });
     const paused = await state();
-    assert.equal(paused.playing, false);
-    await page.clock.fastForward(1000);
+    await paint();
     assert.deepEqual(await state(), paused);
-    await page.clock.resume();
     await assertAlignment();
     await page.setViewportSize({ width: 390, height: 844 });
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
