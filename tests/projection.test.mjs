@@ -141,6 +141,37 @@ test('screen clipping loses flux according to independently forward-traced sourc
   assert.ok(actualFlux < 18 * 9 * .25, 'clipped photons were incorrectly renormalized back onto the screen');
 });
 
+test('a sharp target entirely beyond either horizontal screen edge leaves an opaque black raster', () => {
+  for (const targetOffsetMm of [-8, 8]) {
+    const optics = solution({ objectDistanceMm: 180, screenDistanceMm: 900, targetSizeMm: 6, targetOffsetMm });
+    assert.equal(optics.screen.blurRadiusMm, 0);
+    for (const size of [16, 512]) {
+      const { linear, rgba } = makeProjection(optics, { size });
+      assert.ok(linear.every(value => value === 0));
+      assert.ok(rgba.every((value, index) => value === (index % 4 === 3 ? 255 : 0)));
+    }
+  }
+});
+
+test('defocus contributes at both screen edges even when the sharp mask is entirely off screen', () => {
+  const size = 512;
+  const config = { objectDistanceMm: 180, screenDistanceMm: 870, targetSizeMm: 6 };
+  const objectMmPerScreenMm = config.objectDistanceMm / config.screenDistanceMm;
+  // At half scale the arrow extends 1.125 mm left and the registration square 2 mm right.
+  // The sharp mask misses the screen by 0.05 mm, within the 0.30 mm blur radius.
+  const leftOffset = 1.125 + 24.05 * objectMmPerScreenMm;
+  const rightOffset = -2 - 24.05 * objectMmPerScreenMm;
+  for (const [targetOffsetMm, edgeCol] of [[leftOffset, 0], [rightOffset, size - 1]]) {
+    const blurred = makeProjection(solution({ ...config, targetOffsetMm }), { size });
+    assert.ok(blurred.linear.some((value, index) => index % size === edgeCol && value > 0));
+
+    // Move the closest point of the mask 0.35 mm past the screen edge.
+    const outside = targetOffsetMm + Math.sign(targetOffsetMm) * .30 * objectMmPerScreenMm;
+    const dark = makeProjection(solution({ ...config, targetOffsetMm: outside }), { size });
+    assert.ok(dark.linear.every(value => value === 0));
+  }
+});
+
 test('determinism, independent buffers and finite fixed-tone ranges hold without DOM or Three', () => {
   const optics = solution({ screenDistanceMm: 300 });
   const before = structuredClone(optics), a = makeProjection(optics, { size: 64 }), b = makeProjection(optics, { size: 64 });
